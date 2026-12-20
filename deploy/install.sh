@@ -9,7 +9,14 @@ export TINYDU_PROFILE="${TINYDU_PROFILE:?请指定已经登录的飞书 profile}
 [[ -z "${TINYDU_SPACE_ID:-}" ]] || { echo '常驻服务仅支持名称唯一的 TinyDu 私有库'; exit 1; }
 command -v lark-cli >/dev/null
 python3 -B .agents/skills/tinydu/wiki.py check
-binding=$(python3 -B gateway.py --enroll)
+chat=${TINYDU_CHAT:-0}
+[[ "$chat" == 0 || "$chat" == 1 ]]
+if [[ "$chat" == 1 ]]; then
+    command -v codex-official >/dev/null
+    codex-official login status 2>&1 | grep -q 'Logged in using ChatGPT'
+fi
+read -r binding owner_binding < <(python3 -B gateway.py --enroll)
+[[ "$owner_binding" =~ ^[a-f0-9]{64}$ ]]
 [[ "$binding" =~ ^[a-f0-9]{64}$ ]]
 unit="$HOME/.config/systemd/user/tinydu.service"
 mkdir -p "$(dirname "$unit")"
@@ -30,6 +37,8 @@ WorkingDirectory=$PWD
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=GOMAXPROCS=2
 Environment=TINYDU_PROFILE=$TINYDU_PROFILE
+Environment=TINYDU_CHAT=$chat
+Environment=TINYDU_OWNER_BINDING=$owner_binding
 Environment=TINYDU_BINDING=$binding
 UnsetEnvironment=TINYDU_SPACE_ID
 ExecStart=/usr/bin/python3 -IB $PWD/gateway.py

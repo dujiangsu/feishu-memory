@@ -37,7 +37,9 @@ class GatewayTests(unittest.TestCase):
             mock = patch.object(obj, name, return_value=value)
             mock.start()
             self.addCleanup(mock.stop)
-        self.g = bot.Gateway(bot.fingerprint("app", "owner", "s"))
+        self.g = bot.Gateway(
+            bot.fingerprint("app", "owner", "s"), bot.fingerprint("app", "owner", "")
+        )
 
     def test_deny(self):
         for field, bad in {
@@ -57,7 +59,7 @@ class GatewayTests(unittest.TestCase):
 
     def test_binding(self):
         with self.assertRaises(RuntimeError):
-            bot.Gateway("wrong")
+            bot.Gateway("pin", "wrong")
         with (
             patch.object(bot, "identity", return_value=("app", "another")),
             self.assertRaises(RuntimeError),
@@ -70,8 +72,8 @@ class GatewayTests(unittest.TestCase):
     def test_reply_once(self, query, run):
         run.return_value.returncode = 0
         with patch("builtins.print") as log:
-            self.g.handle(EVENT)
-            self.g.handle(EVENT)
+            self.g.handle(dict(EVENT, content="/tinydu 目录"))
+            self.g.handle(dict(EVENT, content="/tinydu 目录"))
         run.assert_called_once()
         args = run.call_args.args[0]
         self.assertIn("bot", args)
@@ -132,6 +134,45 @@ class GatewayTests(unittest.TestCase):
     @patch.object(bot.subprocess, "run")
     @patch.object(bot.wiki, "space_id", side_effect=["s", "another"])
     def test_change_before_reply(self, space, send):
-        with self.assertRaises(RuntimeError):
-            self.g.handle(EVENT)
+        with (
+            patch.object(bot, "query", return_value="private"),
+            patch.object(self.g, "reply") as reply,
+        ):
+            self.g.handle(dict(EVENT, content="/tinydu 目录"))
+            reply.assert_called_once_with("om_test", bot.ERROR)
         send.assert_not_called()
+
+    def test_chat_never_accesses_wiki(self):
+        self.g.dialog.enabled = True
+        with (
+            patch.object(bot.wiki, "space_id", side_effect=AssertionError) as space,
+            patch.object(bot, "query") as wiki_query,
+            patch.object(bot.dialog, "ask", return_value="answer") as ask,
+            patch.object(self.g, "reply") as reply,
+        ):
+            done = threading.Event()
+            reply.side_effect = lambda *_: done.set()
+            for i, text in enumerate(
+                ["/new demo", "/status", "/list", "阅读 论文", "/typo", "/tinydu"]
+            ):
+                self.g.handle(dict(EVENT, content=text, message_id=f"om_cmd{i}"))
+            ask.assert_not_called()
+            done.clear()
+            self.g.handle(dict(EVENT, content="hello"))
+            self.assertTrue(done.wait(2))
+            self.assertEqual(ask.call_args.args[:2], ([], "hello"))
+            space.assert_not_called()
+            wiki_query.assert_not_called()
+
+    def test_wiki_never_calls_model_or_saves(self):
+        self.g.dialog.enabled = True
+        with (
+            patch.object(bot, "query", return_value="private") as query,
+            patch.object(bot.dialog, "ask") as ask,
+            patch.object(self.g, "reply") as reply,
+        ):
+            self.g.handle(dict(EVENT, content="/TinyDu 目录 论文"))
+            query.assert_called_once_with("目录 论文", "s")
+            reply.assert_called_once_with("om_test", "private")
+            self.assertFalse(self.g.dialog.sessions[1].history)
+            ask.assert_not_called()

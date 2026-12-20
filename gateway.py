@@ -1,4 +1,4 @@
-"""Owner-only Feishu event gateway. No shell, transcript, or model access."""
+"""Owner-only Feishu event gateway. Separate general chat from explicit, read-only Wiki requests."""
 
 import argparse
 import collections
@@ -16,15 +16,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / ".agents/skills/tinydu"))
 import wiki
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dialog
+
 EVENT = "im.message.receive_v1"
-HELP = """TinyDu · 私聊查询
-状态
-目录
-目录 科研项目
-大纲 论文/阅读笔记/阅读笔记模板
-阅读 科研项目/项目名
-查找 科研项目/关键词
-使用完整标题，以 / 分隔层级。查找只匹配该层标题。仅提供只读查询。"""
+HELP = """TinyDu · 知识库只读查询
+/tinydu 目录
+/tinydu 目录 科研项目
+/tinydu 大纲 论文/阅读笔记/阅读笔记模板
+/tinydu 阅读 科研项目/项目名
+/tinydu 查找 科研项目/关键词
+使用完整标题，以 / 分隔层级。查询结果不会进入模型对话。"""
 ERROR = "未能完成查询。请检查标题、飞书授权和访问范围。"
 
 
@@ -108,10 +110,11 @@ def query(text, sid):
 
 
 class Gateway:
-    def __init__(self, pin):
+    def __init__(self, pin, owner_pin, chat=False):
         self.app, self.owner = identity()
-        self.sid = wiki.space_id()
-        if fingerprint(self.app, self.owner, self.sid) != pin:
+        self.pin = pin
+        self.dialog = dialog.Dialog(chat)
+        if fingerprint(self.app, self.owner, "") != owner_pin:
             raise RuntimeError("binding mismatch")
         self.seen = collections.OrderedDict()
         self.recent = collections.deque()
@@ -150,10 +153,47 @@ class Gateway:
     def handle(self, event):
         if not self.accept(event, time.time()):
             return
-        if identity() != (self.app, self.owner) or wiki.space_id() != self.sid:
+        if identity() != (self.app, self.owner):
             raise RuntimeError("binding changed")
+        text = event["content"].strip()
+        parts = text.split(maxsplit=1)
+        command = parts[0].casefold()
+        if command == "/tinydu":
+            if len(parts) == 1:
+                answer = HELP
+            else:
+                try:
+                    sid = wiki.space_id()
+                    if fingerprint(self.app, self.owner, sid) != self.pin:
+                        raise RuntimeError("space binding changed")
+                    answer = query(parts[1], sid)
+                    if wiki.space_id() != sid:
+                        raise RuntimeError("space changed")
+                except (
+                    KeyError,
+                    ValueError,
+                    OSError,
+                    RuntimeError,
+                    subprocess.SubprocessError,
+                ):
+                    answer = ERROR
+        elif (
+            command in ("目录", "阅读", "查找", "大纲", "tinydu", "$tinydu")
+            or text in wiki.MODULES
+        ):
+            # Old private commands must never fall through to the model.
+            answer = HELP
+        else:
+            mid = event["message_id"]
+            answer = self.dialog.handle(text, lambda result: self.reply(mid, result))
+        if answer is not None:
+            self.reply(event["message_id"], answer)
+
+    def reply(self, mid, answer):
         try:
-            answer = query(event["content"].strip(), self.sid)
+            if identity() != (self.app, self.owner):
+                return
+            self._send(mid, answer)
         except (
             KeyError,
             ValueError,
@@ -161,12 +201,11 @@ class Gateway:
             RuntimeError,
             subprocess.SubprocessError,
         ):
-            answer = ERROR
+            print("reply failed", flush=True)
+
+    def _send(self, mid, answer):
         if len(answer) > 2700:
             answer = answer[:2700] + "\n…已截断，请打开原页查看。"
-        if identity() != (self.app, self.owner) or wiki.space_id() != self.sid:
-            raise RuntimeError("binding changed")
-        mid = event["message_id"]
         key = hashlib.sha256(mid.encode()).hexdigest()[:40]
         sent = subprocess.run(
             cli(
@@ -240,10 +279,17 @@ def main():
     if not os.getenv("TINYDU_PROFILE"):
         parser.error("请指定 TINYDU_PROFILE")
     if args.enroll:
-        print(fingerprint(*identity(), wiki.space_id()))
+        app, owner = identity()
+        print(fingerprint(app, owner, wiki.space_id()), fingerprint(app, owner, ""))
         return
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    serve(Gateway(os.environ["TINYDU_BINDING"]))
+    serve(
+        Gateway(
+            os.environ["TINYDU_BINDING"],
+            os.environ["TINYDU_OWNER_BINDING"],
+            os.getenv("TINYDU_CHAT") == "1",
+        )
+    )
 
 
 if __name__ == "__main__":
