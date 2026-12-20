@@ -13,7 +13,7 @@ def call(*args):
     if os.getenv("TINYDU_PROFILE"):
         cmd.extend(["--profile", os.environ["TINYDU_PROFILE"]])
     result = subprocess.run([*cmd, *args, "--as", "user", "--format", "json"],
-                            stdout=subprocess.PIPE, encoding="utf-8", timeout=90)
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", timeout=90)
     if result.returncode:
         raise RuntimeError("飞书调用失败，请检查当前 profile、登录状态及权限")
     data = json.loads(result.stdout)
